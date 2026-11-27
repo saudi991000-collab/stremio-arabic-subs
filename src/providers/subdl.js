@@ -2,7 +2,8 @@ import { HttpError, limiterFor, safeFetch } from "../http.js";
 
 const API_HOSTS = ["api.subdl.com"];
 const DOWNLOAD_HOSTS = ["subdl.com"];
-const limiter = limiterFor("subdl", { minIntervalMs: 250, concurrency: 2 });
+// SubDL Pro: 30,000 requests and 2,000 key-authenticated downloads a day.
+const limiter = limiterFor("subdl", { minIntervalMs: 100, concurrency: 4 });
 
 function allowedDownloadUrl(value) {
   try {
@@ -13,13 +14,30 @@ function allowedDownloadUrl(value) {
   }
 }
 
+// SubDL now appends "?api_key=<key>" to the file URLs it returns. Those URLs
+// end up in the cache and inside the subtitle links sent to players, so the
+// key is removed; downloads send it in the X-API-Key header instead.
+export function withoutApiKey(value) {
+  if (!value) return value;
+  const text = String(value);
+  if (!/api_key=/i.test(text)) return text;
+  try {
+    const absolute = /^https?:/i.test(text);
+    const url = new URL(text, "https://dl.subdl.com");
+    url.searchParams.delete("api_key");
+    return absolute ? url.toString() : `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return text.replace(/[?&]api_key=[^&#]*/gi, "");
+  }
+}
+
 function positiveNumber(value) {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 function mapSubtitle(parent, file, catalogMatch, episodeScoped = false) {
-  const downloadRef = file.url || parent.url;
+  const downloadRef = withoutApiKey(file.url || parent.url);
   if (!downloadRef || !allowedDownloadUrl(downloadRef)) return null;
   const language = String(file.language || parent.language || "AR").toUpperCase();
   if (!["AR", "ARA", "ARABIC"].includes(language)) return null;
@@ -41,6 +59,9 @@ function mapSubtitle(parent, file, catalogMatch, episodeScoped = false) {
     rating: Number(parent.rating) || 0,
     downloadCount: Number(parent.downloads) || 0,
     fromTrusted: false,
+    // prefer_followed=1: uploaders the key owner follows / muted on SubDL.
+    followed: parent.followed === true,
+    muted: parent.muted === true,
     hearingImpaired: Boolean(file.hi ?? parent.hi),
     aiTranslated: Boolean(file.ai_translated ?? parent.ai_translated),
     machineTranslated: Number(file.production_type ?? parent.production_type) === 3,
@@ -68,7 +89,10 @@ export class SubDLProvider {
       // Do not send hi=1: SubDL treats it as a filter and returns only
       // hearing-impaired files (1 result instead of 30 for a popular film).
       unpack: "1",
-      client: "stremio"
+      client: "stremio",
+      // The key belongs to the add-on's owner: translators followed on
+      // SubDL come first, muted ones go last.
+      prefer_followed: "1"
     };
     const searches = [];
     if (context.media.imdbId) searches.push(new URLSearchParams({ ...common, imdb_id: `tt${context.media.imdbId}` }));
@@ -136,8 +160,26 @@ export class SubDLProvider {
     return [...new Map(candidates.map((candidate) => [String(candidate.downloadRef), candidate])).values()];
   }
 
+  // Plan and today's usage (for /health). No key or personal data is returned.
+  async account() {
+    if (this.accountCache && Date.now() - this.accountCache.at < 10 * 60 * 1000) return this.accountCache.value;
+    const response = await safeFetch(`${this.config.baseUrl}/me?api_key=${encodeURIComponent(this.config.apiKey)}`, {
+      allowedHosts: API_HOSTS, headers: { Accept: "application/json" }, timeoutMs: 5000, limiter, label: "SubDL account", maxBytes: 256 * 1024
+    });
+    const payload = response.json();
+    const value = {
+      plan: payload?.pro?.plan?.name || (payload?.pro?.isPaid ? "paid" : "free"),
+      requestsToday: payload?.apiAccount?.requests?.today,
+      requestLimit: payload?.apiAccount?.requests?.limit,
+      downloadsToday: payload?.apiAccount?.downloads?.today,
+      downloadLimit: payload?.apiAccount?.downloads?.limit
+    };
+    this.accountCache = { at: Date.now(), value };
+    return value;
+  }
+
   async download(ref, { signal } = {}) {
-    const url = new URL(String(ref), "https://dl.subdl.com").toString();
+    const url = new URL(withoutApiKey(ref), "https://dl.subdl.com").toString();
     const response = await safeFetch(url, {
       allowedHosts: DOWNLOAD_HOSTS,
       headers: { "X-API-Key": this.config.apiKey },
@@ -182,7 +224,7 @@ export class SubDLProvider {
     for (const subtitle of payload?.subtitles || []) {
       const files = subtitle.unpack_files?.length ? subtitle.unpack_files : [subtitle];
       for (const file of files) {
-        const ref = file.url || subtitle.url;
+        const ref = withoutApiKey(file.url || subtitle.url);
         if (!ref || !allowedDownloadUrl(ref)) continue;
         out.push({
           provider: "subdl",

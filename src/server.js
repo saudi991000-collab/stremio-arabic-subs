@@ -19,7 +19,7 @@ import { runInBackground } from "./http.js";
 import { assessSubtitle } from "./quality.js";
 import { OpenSubtitlesProvider } from "./providers/opensubtitles.js";
 import { OpenSubtitlesOrgProvider } from "./providers/opensubtitles-org.js";
-import { SubDLProvider } from "./providers/subdl.js";
+import { SubDLProvider, withoutApiKey } from "./providers/subdl.js";
 import { SubSourceProvider } from "./providers/subsource.js";
 import { ArabicSubsProvider } from "./providers/arabicsubs.js";
 import { StremioV3Provider } from "./providers/stremio-v3.js";
@@ -220,6 +220,7 @@ export function detailedResultLabel(candidate, index) {
   const statusTags = [
     index === 0 ? "الأفضل" : "",
     candidate.chosen === 2 ? "مفضلة" : "",
+    candidate.followed ? "مترجمك" : "",
     exactMatch ? "مطابق" : "",
     synced ? "SYNC" : "",
     timingStatus === "conflict" ? "توقيت غير مؤكد" : ""
@@ -273,11 +274,15 @@ export function sortForDisplay(candidates) {
       Number(b.candidate.chosen === 2) - Number(a.candidate.chosen === 2) ||
       // ⚠️ timing goes below the rest.
       Number(timingCheck(a.candidate) === "conflict") - Number(timingCheck(b.candidate) === "conflict") ||
+      // Uploaders muted on SubDL go to the end.
+      Number(Boolean(a.candidate.muted)) - Number(Boolean(b.candidate.muted)) ||
       // Exact file/release match first, then verified/corrected timing so
       // confirmed-synced subtitles lead, then the series-chosen team, then release attributes.
       Number(releaseFit(b.candidate) >= 300) - Number(releaseFit(a.candidate) >= 300) ||
       Number(timingCheck(b.candidate) === "verified" || Boolean(b.candidate.timingCorrected)) - Number(timingCheck(a.candidate) === "verified" || Boolean(a.candidate.timingCorrected)) ||
       Number(b.candidate.chosen === 1) - Number(a.candidate.chosen === 1) ||
+      // Translators the viewer follows on SubDL.
+      Number(Boolean(b.candidate.followed)) - Number(Boolean(a.candidate.followed)) ||
       releaseFit(b.candidate) - releaseFit(a.candidate) ||
       b.badges.count - a.badges.count ||
       Number(b.badges.matched) - Number(a.badges.matched) ||
@@ -988,7 +993,8 @@ export async function createAddonServer({ config = readConfig(), provider, cache
       const fallback = fallbackCandidates(eligible, candidate, extension, fallbackLimit);
       const items = fallback.map((item) => ({
         provider: item.provider || "opensubtitles",
-        ref: item.downloadRef ?? item.fileId,
+        // Lists cached before 3.15 still hold SubDL links with the key in them.
+        ref: item.provider === "subdl" ? withoutApiKey(item.downloadRef ?? item.fileId) : item.downloadRef ?? item.fileId,
         fileId: item.fileId,
         season: item.featureDetails?.seasonNumber ?? parseReleaseName(item.fileName || item.release || "").season ?? media.season,
         episode: item.featureDetails?.episodeNumber ?? parseReleaseName(item.fileName || item.release || "").episode ?? media.episode,
@@ -1229,7 +1235,12 @@ export async function createAddonServer({ config = readConfig(), provider, cache
       }
       if (request.method !== "GET" && request.method !== "HEAD") return json(response, 405, { error: "Method not allowed" });
       if (url.pathname === "/health") {
+        const subdlProvider = actualProvider.byId?.get?.("subdl");
+        const subdlAccount = typeof subdlProvider?.account === "function"
+          ? await within(subdlProvider.account().catch(() => null), 3000, null)
+          : null;
         return json(response, 200, {
+          ...(subdlAccount ? { subdl: subdlAccount } : {}),
           ok: true,
           version: manifest.version,
           providerConfigured: configuredProviders.length > 0 || Boolean(provider),

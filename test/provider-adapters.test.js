@@ -413,3 +413,30 @@ test("keeps only ArabicSubs movie matches with the same title and year", async (
     assert.deepEqual(results.map((item) => item.fileId), [92]);
   });
 });
+
+test("SubDL: the API key is removed from file links; followed and muted uploaders are kept", async () => {
+  const { withoutApiKey } = await import("../src/providers/subdl.js");
+  assert.equal(withoutApiKey("/subtitle/1-2.zip?api_key=SECRET"), "/subtitle/1-2.zip");
+  assert.equal(withoutApiKey("https://dl.subdl.com/subtitle/1/2?x=1&api_key=SECRET"), "https://dl.subdl.com/subtitle/1/2?x=1");
+  assert.equal(withoutApiKey("/subtitle/1-2.zip"), "/subtitle/1-2.zip");
+  const { SubDLProvider } = await import("../src/providers/subdl.js");
+  const provider = new SubDLProvider({ apiKey: "SECRET", baseUrl: "https://api.subdl.com/api/v1" });
+  const realFetch = globalThis.fetch;
+  let asked = "";
+  globalThis.fetch = async (url) => {
+    asked = String(url);
+    return new Response(JSON.stringify({ status: true, subtitles: [
+      { url: "/subtitle/9-9.zip?api_key=SECRET", name: "Movie.2020.srt", release_name: "Movie.2020", language: "AR", followed: true },
+      { url: "/subtitle/8-8.zip?api_key=SECRET", name: "Movie.2020.WEB.srt", release_name: "Movie.2020.WEB", language: "AR", muted: true }
+    ] }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const found = await provider.search({ media: { type: "movie", imdbId: "1234567" }, extra: {} }, 1);
+    assert.match(asked, /prefer_followed=1/);
+    assert.ok(found.every((item) => !String(item.downloadRef).includes("SECRET")), JSON.stringify(found.map((item) => item.downloadRef)));
+    assert.equal(found.find((item) => item.fileName === "Movie.2020.srt").followed, true);
+    assert.equal(found.find((item) => item.fileName === "Movie.2020.WEB.srt").muted, true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
