@@ -1,4 +1,5 @@
 import { HttpError, limiterFor, safeFetch } from "../http.js";
+import { sameShow } from "./miraianime.js";
 
 const API_HOSTS = ["api.subdl.com"];
 const DOWNLOAD_HOSTS = ["subdl.com"];
@@ -124,7 +125,83 @@ export class SubDLProvider {
         }));
       }
     }
-    const settled = await Promise.allSettled(searches.map(async (params) => {
+    // SubDL Pro: some shows are not linked to their IMDb id on SubDL (Solo
+    // Leveling: 0 by IMDb, 75 by its SubDL entry). Their SubDL entries are
+    // found by name in parallel and searched when the IMDb search did not
+    // already return them.
+    const byName = this.entriesByName(context, signal).catch(() => []);
+    const run = (params) => this.query(params, signal);
+    const settled = await Promise.allSettled(searches.map(run));
+    const payloads = settled.filter((item) => item.status === "fulfilled").map((item) => item.value);
+    const seen = new Set(payloads.flatMap((payload) => (payload.results || []).map((item) => String(item.sd_id))));
+    const extraIds = (await byName).filter((id) => !seen.has(String(id))).slice(0, 2);
+    if (extraIds.length) {
+      const extra = await Promise.allSettled(extraIds.map((id) => {
+        const params = new URLSearchParams({ ...common, sd_id: String(id) });
+        if (context.media.type === "series") {
+          params.set("season_number", String(context.media.season));
+          params.set("episode_number", String(context.media.episode));
+        }
+        return run(params);
+      }));
+      payloads.push(...extra.filter((item) => item.status === "fulfilled").map((item) => item.value));
+    }
+    if (!payloads.length) throw settled[0].reason;
+    const candidates = [];
+    for (const payload of payloads) {
+      for (const subtitle of payload.subtitles || []) {
+        const files = subtitle.unpack_files?.length ? subtitle.unpack_files : [subtitle];
+        for (const file of files) {
+          const candidate = mapSubtitle(subtitle, file, Boolean(context.media.imdbId), context.media.type === "series");
+          if (candidate) candidates.push(candidate);
+        }
+      }
+    }
+    return [...new Map(candidates.map((candidate) => [String(candidate.downloadRef), candidate])).values()];
+  }
+
+  // SubDL entries (sd_id) whose name is the same show as the one played.
+  // Uses the Pro search endpoint; a free key is detected once and skipped.
+  async entriesByName(context, signal) {
+    if (this.noProSearch && Date.now() < this.noProSearch) return [];
+    const type = context.media.type === "series" ? "tv" : "movie";
+    const titles = [...new Set([context.media.catalogTitle, context.media.title, context.media.releaseTitle]
+      .map((value) => String(value || "").trim()).filter((value) => value.length >= 2))].slice(0, 2);
+    this.nameCache ||= new Map();
+    const ids = [];
+    for (const title of titles) {
+      const key = `${type}:${title.toLowerCase()}`;
+      let hit = this.nameCache.get(key);
+      if (!hit || Date.now() - hit.at > 24 * 3600 * 1000) {
+        const params = new URLSearchParams({ api_key: this.config.apiKey, query: title, type });
+        let payload;
+        try {
+          const response = await safeFetch(`${this.config.baseUrl}/search?${params}`, {
+            allowedHosts: API_HOSTS, headers: { Accept: "application/json" }, signal, timeoutMs: 5000, limiter,
+            label: "SubDL name search", maxBytes: 1024 * 1024, okStatuses: [401, 402, 403]
+          });
+          payload = response.status === 200 ? response.json() : null;
+        } catch {
+          continue;
+        }
+        if (!payload || payload.status === false) {
+          this.noProSearch = Date.now() + 6 * 3600 * 1000;
+          return [];
+        }
+        const found = (payload.results || [])
+          .filter((item) => item?.sd_id && sameShow(String(item.name || "").replace(/\([^)]*\)/g, " "), title))
+          .map((item) => String(item.sd_id));
+        hit = { at: Date.now(), ids: found };
+        this.nameCache.set(key, hit);
+        if (this.nameCache.size > 2000) this.nameCache.delete(this.nameCache.keys().next().value);
+      }
+      ids.push(...hit.ids);
+    }
+    return [...new Set(ids)];
+  }
+
+  async query(params, signal) {
+    {
       let response;
       try {
         response = await safeFetch(`${this.config.baseUrl}/subtitles?${params}`, {
@@ -144,20 +221,7 @@ export class SubDLProvider {
       const payload = response.json();
       if (payload?.status === false) throw new Error(`SubDL search failed: ${payload.error || "unknown error"}`);
       return payload;
-    }));
-    const payloads = settled.filter((item) => item.status === "fulfilled").map((item) => item.value);
-    if (!payloads.length) throw settled[0].reason;
-    const candidates = [];
-    for (const payload of payloads) {
-      for (const subtitle of payload.subtitles || []) {
-        const files = subtitle.unpack_files?.length ? subtitle.unpack_files : [subtitle];
-        for (const file of files) {
-          const candidate = mapSubtitle(subtitle, file, Boolean(context.media.imdbId), context.media.type === "series");
-          if (candidate) candidates.push(candidate);
-        }
-      }
     }
-    return [...new Map(candidates.map((candidate) => [String(candidate.downloadRef), candidate])).values()];
   }
 
   // Plan and today's usage (for /health). No key or personal data is returned.

@@ -440,3 +440,28 @@ test("SubDL: the API key is removed from file links; followed and muted uploader
     globalThis.fetch = realFetch;
   }
 });
+
+test("SubDL Pro: a show not linked to its IMDb id is found by name", async () => {
+  const { SubDLProvider } = await import("../src/providers/subdl.js");
+  const provider = new SubDLProvider({ apiKey: "K", baseUrl: "https://api.subdl.com/api/v1" });
+  const realFetch = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = async (url) => {
+    const value = String(url);
+    asked.push(value);
+    const body = value.includes("/search?")
+      ? { status: true, results: [{ sd_id: "sd77", name: "Solo Leveling (俺だけレベルアップな件)" }, { sd_id: "sd78", name: "The Leveling of Solo Leveling" }] }
+      : value.includes("sd_id=sd77")
+        ? { status: true, results: [{ sd_id: "sd77" }], subtitles: [{ url: "/subtitle/1-1.zip", name: "Solo.Leveling.S01E01.srt", release_name: "Solo.Leveling.S01E01", language: "AR" }] }
+        : { status: true, results: [], subtitles: [] };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const found = await provider.search({ media: { type: "series", imdbId: "21209876", season: 1, episode: 1, catalogTitle: "Solo Leveling" }, extra: {} }, 1);
+    assert.equal(found.length, 1);
+    assert.ok(asked.some((url) => url.includes("sd_id=sd77") && url.includes("episode_number=1")));
+    assert.ok(!asked.some((url) => url.includes("sd_id=sd78")), "a different show with a similar name is not searched");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
