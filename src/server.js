@@ -661,6 +661,7 @@ export async function createAddonServer({ config = readConfig(), provider, cache
 
   // Validates candidates that did not fit into the listing deadline. Verdicts
   // are stored, so the next request lists them as verified immediately.
+  const timingChecks = new Map();
   function scheduleValidation(key, entry, context) {
     if (!config.backgroundValidation || !entry?.candidates?.length || typeof actualProvider.download !== "function") return null;
     if (validations.has(key)) return validations.get(key);
@@ -998,6 +999,17 @@ export async function createAddonServer({ config = readConfig(), provider, cache
     const displayRanked = dropSameFiles(sortForDisplay(eligible));
     const diverse = config.resultMode === "best" ? displayRanked.slice(0, 1) : selectDiverseCandidates(displayRanked, config.maxResults);
     const selected = sortForDisplay(diverse);
+    // Timing is checked per video in the background. A list whose top files
+    // have no timing result for this video yet (cached before, or results
+    // from older versions dropped) gets that check, at most once an hour.
+    if ((extra.filename || extra.videoHash) && selected.slice(0, 10).some((candidate) => !videoStates[itemId({ provider: candidate.provider || "opensubtitles", ref: candidate.downloadRef ?? candidate.fileId })])) {
+      const last = timingChecks.get(key) || 0;
+      if (Date.now() - last > 3600000) {
+        timingChecks.set(key, Date.now());
+        if (timingChecks.size > 3000) timingChecks.delete(timingChecks.keys().next().value);
+        scheduleValidation(key, entry, context);
+      }
+    }
     const subtitles = selected.map((candidate, index) => {
       const extension = extensionOf(candidate);
       const fallbackLimit = index === 0 ? Math.max(config.downloadFallbacks, 8) : config.downloadFallbacks;
