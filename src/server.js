@@ -270,10 +270,11 @@ export function sortForDisplay(candidates) {
     .sort((a, b) =>
       // The viewer's own 👍 / 👎 from the /timing page come first.
       (b.candidate.userRating || 0) - (a.candidate.userRating || 0) ||
+      // ⚠️ timing goes below the rest, even a file picked before: it was
+      // found not to fit this video.
+      Number(timingCheck(a.candidate) === "conflict") - Number(timingCheck(b.candidate) === "conflict") ||
       // The file picked for this episode before.
       Number(b.candidate.chosen === 2) - Number(a.candidate.chosen === 2) ||
-      // ⚠️ timing goes below the rest.
-      Number(timingCheck(a.candidate) === "conflict") - Number(timingCheck(b.candidate) === "conflict") ||
       // Uploaders muted on SubDL go to the end.
       Number(Boolean(a.candidate.muted)) - Number(Boolean(b.candidate.muted)) ||
       // Exact file/release match first, then verified/corrected timing so

@@ -13,6 +13,12 @@ const KIND_RANK = { manual: 5, "audio-whisper": 4, embedded: 4, "embedded-sample
 const RECENT_KEY = "timing:v1:recent";
 const MAX_RECENT = 40;
 const MAX_ITEMS_PER_VIDEO = 60;
+// Automatic corrections saved before 3.17.0 were made against references
+// for other releases and could be seconds off; they are ignored and redone.
+const AUTO_VALID_FROM = Date.parse("2026-12-11T22:49:49Z");
+function validAuto(entry) {
+  return entry?.transform && Number(entry.at || 0) >= AUTO_VALID_FROM ? entry : undefined;
+}
 
 export function videoKey(extra = {}) {
   const hash = String(extra.videoHash || "").toLowerCase().replace(/[^0-9a-f]/g, "").slice(0, 32);
@@ -114,7 +120,7 @@ export class TimingMemory {
     const updater = (record) => {
       const id = itemId(item);
       const existing = record.items[id] || {};
-      if (strength(existing.auto) > strength(entry)) return null;
+      if (strength(validAuto(existing.auto)) > strength(entry)) return null;
       record.items[id] = { ...existing, auto: entry, at: Date.now() };
       return record;
     };
@@ -143,7 +149,7 @@ export class TimingMemory {
     if (!key) return {};
     const record = await this.store.get(key).catch(() => undefined);
     return Object.fromEntries(Object.entries(record?.items || {}).map(([id, entry]) => [id, {
-      corrected: Boolean(entry.auto || entry.manual),
+      corrected: Boolean(validAuto(entry.auto) || entry.manual),
       conflict: Boolean(entry.conflict)
     }]));
   }
@@ -162,8 +168,9 @@ export class TimingMemory {
       }
     }
     if (!saved) return {};
+    const auto = validAuto(saved.auto);
     return {
-      auto: saved.auto?.transform ? { ...saved.auto.transform, score: saved.auto.score, reference: saved.auto.kind } : undefined,
+      auto: auto ? { ...auto.transform, score: auto.score, reference: auto.kind } : undefined,
       manual: saved.manual?.transform ? { ...saved.manual.transform, score: 1, reference: "manual" } : undefined
     };
   }
