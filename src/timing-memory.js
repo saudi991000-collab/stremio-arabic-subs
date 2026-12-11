@@ -123,6 +123,31 @@ export class TimingMemory {
     return this.#update(key, updater);
   }
 
+  // A subtitle that fits only part of this video (cut for another version).
+  async rememberConflict(context, item) {
+    const key = this.#key(context);
+    if (!key) return null;
+    return this.#update(key, (record) => {
+      const id = itemId(item);
+      const existing = record.items[id] || {};
+      if (existing.conflict) return null;
+      record.items[id] = { ...existing, conflict: Date.now(), at: Date.now() };
+      return record;
+    });
+  }
+
+  // What is known about each subtitle for this video: corrected automatically
+  // or by hand, or found not to fit it. Read once per listing.
+  async videoStates(context) {
+    const key = this.#key(context);
+    if (!key) return {};
+    const record = await this.store.get(key).catch(() => undefined);
+    return Object.fromEntries(Object.entries(record?.items || {}).map(([id, entry]) => [id, {
+      corrected: Boolean(entry.auto || entry.manual),
+      conflict: Boolean(entry.conflict)
+    }]));
+  }
+
   async lookup(context, item) {
     const key = this.#key(context);
     if (!key) return {};

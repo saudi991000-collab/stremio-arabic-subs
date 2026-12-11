@@ -179,18 +179,26 @@ export class MultiProvider {
     const primary = !this.#isCircuitOpen("opensubtitles") ? this.byId.get("opensubtitles") : null;
     const secondary = !this.#isCircuitOpen("opensubtitles-org") ? this.byId.get("opensubtitles-org") : null;
     const subdl = !this.#isCircuitOpen("subdl") ? this.byId.get("subdl") : null;
-    const [first, more] = await Promise.all([
+    // SubDL (2,000 downloads a day on Pro) is asked every time, in parallel:
+    // the OpenSubtitles free quota (20 a day) is often used up.
+    const [first, more, extraRefs] = await Promise.all([
       typeof primary?.findTimingReference === "function" ? primary.findTimingReference(context, options).catch((err) => { this.#recordFailure("opensubtitles", err); return null; }) : null,
       typeof secondary?.findTimingReferences === "function"
         ? secondary.findTimingReferences(context, { ...options, limit }).catch((err) => { this.#recordFailure("opensubtitles-org", err); return []; })
-        : typeof secondary?.findTimingReference === "function" ? secondary.findTimingReference(context, options).then((one) => one ? [one] : []).catch((err) => { this.#recordFailure("opensubtitles-org", err); return []; }) : []
+        : typeof secondary?.findTimingReference === "function" ? secondary.findTimingReference(context, options).then((one) => one ? [one] : []).catch((err) => { this.#recordFailure("opensubtitles-org", err); return []; }) : [],
+      subdl && typeof subdl.findTimingReferences === "function" ? subdl.findTimingReferences(context, { ...options, limit }).catch(() => []) : []
     ]);
-    let extraRefs = [];
-    if (subdl && typeof subdl.findTimingReferences === "function" && ((first ? 1 : 0) + more.length) < limit) {
-      extraRefs = await subdl.findTimingReferences(context, { ...options, limit: limit - ((first ? 1 : 0) + more.length) }).catch(() => []);
+    // The same file (hash) first, then the closest release names.
+    const rank = (item) => (item.timingReferenceKind === "exact-hash" ? 10000 : 0) + (Number(item.timingReferenceReleaseScore) || 0);
+    // Only references made for this release count; when one carries the
+    // video's exact release name, weaker ones are left out so they cannot
+    // outvote it (a reference for another cut blocked every correction).
+    let all = [...(first ? [first] : []), ...more, ...extraRefs]
+      .filter((item) => item.timingReferenceKind === "exact-hash" || (Number(item.timingReferenceReleaseScore) || 0) >= 70)
+      .sort((a, b) => rank(b) - rank(a));
+    if (all.some((item) => item.timingReferenceKind === "exact-hash" || Number(item.timingReferenceReleaseScore) >= 200)) {
+      all = all.filter((item) => item.timingReferenceKind === "exact-hash" || Number(item.timingReferenceReleaseScore) >= 200);
     }
-    const rank = (item) => item.timingReferenceKind === "exact-hash" ? 2 : 1;
-    const all = [...(first ? [first] : []), ...more, ...extraRefs].sort((a, b) => rank(b) - rank(a));
     const seen = new Set();
     return all.filter((item) => {
       const name = String(item.fileName || item.release || item.fileId).toLowerCase();

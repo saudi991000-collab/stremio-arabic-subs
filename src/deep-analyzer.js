@@ -112,7 +112,7 @@ export async function loadReferences(context, provider, cache, options = {}) {
   }
   const found = await provider.findTimingReferences(context, { signal: options.signal, limit: options.limit || 3 }).catch(() => []);
   const loaded = await Promise.all(found.map((candidate) => loadNormalized(candidate, context, provider, cache, { requireArabic: false, signal: options.signal })
-    .then((item) => ({ ...item, kind: candidate.timingReferenceKind, source: `subtitle-${candidate.timingReferenceKind}` }))
+    .then((item) => ({ ...item, kind: candidate.timingReferenceKind, releaseScore: Number(candidate.timingReferenceReleaseScore) || 0, source: `subtitle-${candidate.timingReferenceKind}` }))
     .catch(() => null)));
   return loaded.filter(Boolean);
 }
@@ -144,11 +144,11 @@ export function consensusAlignment(references, timeline) {
     .filter((reference) => reference?.timeline?.length)
     .map((reference) => {
       const kind = reference.kind || reference.candidate?.timingReferenceKind;
-      return { kind, alignment: alignTimelines(reference.timeline, timeline, { windows: reference.windows, kind }) };
+      return { kind, releaseScore: Number(reference.releaseScore) || 0, alignment: alignTimelines(reference.timeline, timeline, { windows: reference.windows, kind }) };
     });
   if (!results.length) return null;
   const usable = results.filter((item) => item.alignment.confidence >= 0.35)
-    .sort((a, b) => referenceRank(b.kind) - referenceRank(a.kind) || b.alignment.confidence - a.alignment.confidence);
+    .sort((a, b) => referenceRank(b.kind) - referenceRank(a.kind) || (b.releaseScore || 0) - (a.releaseScore || 0) || b.alignment.confidence - a.alignment.confidence);
   if (!usable.length) {
     // Keep the strongest negative evidence (a mismatch against the video itself).
     return { ...results.sort((a, b) => referenceRank(b.kind) - referenceRank(a.kind))[0], agreeing: 0, conflicting: 0 };
@@ -170,7 +170,7 @@ export function consensusAlignment(references, timeline) {
   if (conflicting > agreeing) confidence = Math.min(confidence, 0.45);
   else if (agreeing) confidence = Math.max(confidence, Math.min(0.99, confidence + 0.12 * agreeing));
   const kind = agreeing && referenceRank(primary.kind) < 2 ? "consensus" : primary.kind;
-  return { kind, alignment: { ...primary.alignment, confidence }, agreeing, conflicting };
+  return { kind, releaseScore: primary.releaseScore, alignment: { ...primary.alignment, confidence }, agreeing, conflicting };
 }
 
 function verdictFrom(inspected, assessment, options) {
@@ -225,15 +225,36 @@ function applyVerdict(candidate, verdict) {
   };
 }
 
+function sameReleaseReference(combined) {
+  return Number(combined?.releaseScore) >= 200;
+}
+
 function applyTiming(candidate, inspected, references) {
   const list = (Array.isArray(references) ? references : [references]).filter((reference) => reference?.timeline?.length);
   if (!list.length || !inspected?.timeline?.length) return candidate;
   const combined = consensusAlignment(list, inspected.timeline);
   if (!combined) return candidate;
-  const { kind, alignment } = combined;
+  const { kind } = combined;
+  let { alignment } = combined;
   const exactReference = EXACT_REFERENCE_KINDS.includes(kind);
+  // A reference carrying the video's exact release name is the video's own
+  // timeline. A tight fit to it (small error, most anchors agreeing) is
+  // trusted even when the overall score is modest: measured on real files,
+  // such fits were within 0.1-0.3 s while scoring 0.49-0.6, below the bar.
+  const sameRelease = sameReleaseReference(combined);
+  if (sameRelease && alignment.model !== "none" && alignment.medianError <= 0.3 && alignment.inliers >= 5 && alignment.outlierRatio <= 0.35) {
+    alignment = { ...alignment, confidence: Math.max(alignment.confidence, 0.72) };
+  }
   const reasons = [...candidate.reasons];
   if (combined.agreeing) reasons.push("timing-consensus");
+  // Against the video's own release, a file that fits only part of the
+  // episode (many checkpoints off the line) is cut for another version: no
+  // single correction fixes it, so it is listed below the others.
+  if (sameRelease && alignment.model !== "none" && alignment.anchors >= 8 && alignment.outlierRatio > 0.35) {
+    reasons.push("timing-conflict", "timing-partial");
+    // Its partial correction would be wrong for the rest of the episode.
+    alignment = { ...alignment, confidence: Math.min(alignment.confidence, 0.3) };
+  }
   if (combined.conflicting > combined.agreeing) reasons.push("timing-conflict");
   let confidence = candidate.confidence;
   if (alignment.confidence >= 0.75) {
@@ -245,7 +266,7 @@ function applyTiming(candidate, inspected, references) {
   } else if (alignment.confidence >= 0.35) {
     confidence += exactReference ? 4 : 2;
     reasons.push("timing-reference-weak");
-  } else if (exactReference && alignment.anchors >= 5 && alignment.inliers <= 1) {
+  } else if ((exactReference || sameRelease) && alignment.anchors >= 5 && alignment.inliers <= 1) {
     // The reference is the playing video itself and no consistent mapping
     // exists: almost always a different cut or a different episode.
     confidence -= 18;

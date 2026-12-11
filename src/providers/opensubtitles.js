@@ -68,11 +68,16 @@ function filenameQuery(context) {
   return query.length >= 3 ? query.toLowerCase() : "";
 }
 
+// How closely a reference subtitle's release matches the video. The file
+// name ("Show.S01E07.1080p.WEB-DL.en.srt") and the release field
+// ("Show.S01E07.1080p.WEB-DL") are both scored; the better one counts.
 export function referenceReleaseScore(candidate, context) {
+  const names = [...new Set([candidate.fileName, candidate.release].map((value) => String(value || "")).filter(Boolean))];
+  if (names.length > 1) return Math.max(...names.map((name) => referenceReleaseScore({ ...candidate, fileName: name, release: "" }, context)));
   const wanted = parseReleaseName(context.extra.filename || "");
   const actual = parseReleaseName(candidate.fileName || candidate.release || "");
-  const wantedName = normalizeName(context.extra.filename || "");
-  const actualName = normalizeName(candidate.fileName || candidate.release || "");
+  const wantedName = normalizeName(String(context.extra.filename || "").replace(/\.[a-z0-9]{2,4}$/i, ""));
+  const actualName = normalizeName(String(candidate.fileName || candidate.release || "").replace(/(?:[._ -](?:en|eng|english))?\.(?:srt|ass|ssa|vtt|sub|zip)$/i, ""));
   let score = wantedName && actualName && wantedName === actualName ? 200 : 0;
   if (wanted.source && actual.source) {
     if (wanted.source === actual.source) score += 55;
@@ -239,7 +244,7 @@ export class OpenSubtitlesProvider {
     const payload = await this.searchPage(common, 1, signal);
     const releaseMatched = mapResults(payload)
       .map((candidate) => ({ candidate, score: referenceReleaseScore(candidate, context) }))
-      .filter((item) => item.score >= 45)
+      .filter((item) => item.score >= 70)
       .sort((a, b) => b.score - a.score || b.candidate.rating - a.candidate.rating || b.candidate.downloadCount - a.candidate.downloadCount)[0];
     return releaseMatched
       ? { ...releaseMatched.candidate, provider: this.id, timingReferenceKind: "release", timingReferenceReleaseScore: releaseMatched.score }

@@ -243,3 +243,28 @@ test("detailedResultLabel puts clear Arabic best/match/sync tags at the front", 
   const secondSync = detailedResultLabel({ provider: "subsource", fileName: "Show.S01E01.BluRay.ass", timingScore: 0.9, timingReferenceKind: "embedded" }, 1);
   assert.match(secondSync, /^2 \[SYNC\]/);
 });
+
+test("timing: references must be for this release, and an exact one outranks weaker ones", async () => {
+  const { MultiProvider } = await import("../src/providers/multi.js");
+  const ref = (provider, score, name) => ({ provider, fileId: name, downloadRef: name, fileName: name, timingReferenceKind: "release", timingReferenceReleaseScore: score });
+  const multi = new MultiProvider([
+    { id: "opensubtitles-org", async search() { return []; }, async findTimingReferences() { return [ref("opensubtitles-org", 55, "other-cut.srt"), ref("opensubtitles-org", 125, "same-platform.srt")]; } },
+    { id: "subdl", async search() { return []; }, async findTimingReferences() { return [ref("subdl", 333, "Show.S01E01.1080p.WEB-DL-NTb")]; } }
+  ]);
+  const refs = await multi.findTimingReferences({ media: { type: "series" }, extra: { filename: "Show.S01E01.1080p.WEB-DL-NTb.mkv" } }, { limit: 3 });
+  assert.deepEqual(refs.map((item) => item.fileName), ["Show.S01E01.1080p.WEB-DL-NTb"]);
+});
+
+test("timing: a file that fits only part of the video's own release is marked, not corrected", async () => {
+  const { TimingMemory } = await import("../src/timing-memory.js");
+  const memory = new Map();
+  const store = { get: async (key) => memory.get(key), set: async (key, value) => { memory.set(key, value); } };
+  const timing = new TimingMemory(store);
+  const context = { media: { type: "series", imdbId: "1234567", season: 1, episode: 1 }, extra: { filename: "Show.S01E01.1080p.WEB-DL-NTb.mkv" } };
+  await timing.rememberConflict(context, { provider: "subdl", ref: "a" });
+  await timing.rememberAuto(context, { provider: "subdl", ref: "b" }, { scale: 1, offset: 1.5, score: 0.8, reference: "release" });
+  const states = await timing.videoStates(context);
+  const values = Object.values(states);
+  assert.equal(values.filter((item) => item.conflict).length, 1);
+  assert.equal(values.filter((item) => item.corrected).length, 1);
+});

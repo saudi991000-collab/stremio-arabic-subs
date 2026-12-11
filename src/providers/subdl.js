@@ -1,5 +1,6 @@
 import { HttpError, limiterFor, safeFetch } from "../http.js";
 import { sameShow } from "./miraianime.js";
+import { referenceReleaseScore } from "./opensubtitles.js";
 
 const API_HOSTS = ["api.subdl.com"];
 const DOWNLOAD_HOSTS = ["subdl.com"];
@@ -256,52 +257,59 @@ export class SubDLProvider {
     return { buffer: response.buffer, fileName: "subtitle.zip" };
   }
 
-  async findTimingReferences(context, { signal, limit = 2 } = {}) {
-    if (!this.config?.apiKey || (!context.media.imdbId && !context.extra.filename)) return [];
+  // English subtitles made for the release being played, used to check and
+  // correct the timing of Arabic files. Only references whose release name
+  // matches the video (same group, platform, exact name or frame rate) are
+  // returned: a reference for another cut made "corrected" files seconds off.
+  async findTimingReferences(context, { signal, limit = 3 } = {}) {
+    if (!this.config?.apiKey || !context.extra.filename || (!context.media.imdbId && !context.extra.filename)) return [];
     const params = new URLSearchParams({
       api_key: this.config.apiKey,
       type: context.media.type === "series" ? "tv" : "movie",
       languages: "EN",
-      subs_per_page: "15",
+      subs_per_page: "30",
       releases: "1",
       unpack: "1",
       client: "stremio"
     });
     if (context.media.imdbId) params.set("imdb_id", `tt${context.media.imdbId}`);
-    else if (context.extra.filename) params.set("file_name", context.extra.filename);
+    else params.set("file_name", context.extra.filename);
     if (context.media.type === "series") {
       params.set("season_number", String(context.media.season));
       params.set("episode_number", String(context.media.episode));
     }
-    const response = await safeFetch(`${this.config.baseUrl}/subtitles?${params}`, {
-      allowedHosts: API_HOSTS,
-      headers: { Accept: "application/json" },
-      signal,
-      timeoutMs: 6000,
-      limiter,
-      label: "SubDL timing reference",
-      maxBytes: 2 * 1024 * 1024
-    }).catch(() => null);
-    if (!response) return [];
-    const payload = response.json();
-    const out = [];
+    const payload = await this.query(params, signal).catch(() => null);
+    const scored = [];
     for (const subtitle of payload?.subtitles || []) {
       const files = subtitle.unpack_files?.length ? subtitle.unpack_files : [subtitle];
       for (const file of files) {
+        if (context.media.type === "series" && file.episode != null && Number(file.episode) !== Number(context.media.episode)) continue;
         const ref = withoutApiKey(file.url || subtitle.url);
         if (!ref || !allowedDownloadUrl(ref)) continue;
-        out.push({
+        const names = [file.release_name, subtitle.release_name, ...(Array.isArray(subtitle.releases) ? subtitle.releases.map((item) => item?.release_name || item) : []), file.name]
+          .map((value) => String(value || "")).filter(Boolean);
+        // The best of the release names this file is listed for.
+        const best = names.map((name) => ({ name, score: referenceReleaseScore({ fileName: name, fps: positiveNumber(file.fps || subtitle.fps) }, context) }))
+          .sort((x, y) => y.score - x.score)[0];
+        if (!best || best.score < 70) continue;
+        // "...-GalaxyRG CHI.srt": another language uploaded under English.
+        if (/(?:^|[\s._-])(?:chi|chs|cht|chinese|fre|french|spa|spanish|ger|german|ita|italian|por|portuguese|rus|russian|ara|arabic|tur|turkish|kor|korean|jpn|japanese)(?:$|[\s._-])/i.test(`${best.name} ${file.name || ""}`.replace(/\.(?:srt|ass|ssa|vtt|zip)$/i, ""))) continue;
+        scored.push({
           provider: "subdl",
           fileId: file.file_n_id || subtitle.n_id || ref,
           downloadRef: ref,
-          fileName: file.name || subtitle.name || "reference.srt",
-          release: file.release_name || subtitle.release_name || "",
+          fileName: best.name,
+          release: best.name,
           language: "en",
-          timingReferenceKind: "release"
+          timingReferenceKind: "release",
+          timingReferenceReleaseScore: best.score
         });
-        if (out.length >= limit) return out;
       }
     }
-    return out;
+    const seen = new Set();
+    return scored.sort((x, y) => y.timingReferenceReleaseScore - x.timingReferenceReleaseScore)
+      .filter((item) => !seen.has(String(item.downloadRef)) && seen.add(String(item.downloadRef)))
+      .slice(0, limit);
   }
+
 }

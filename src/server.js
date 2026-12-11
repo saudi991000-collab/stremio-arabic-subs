@@ -559,9 +559,14 @@ export async function createAddonServer({ config = readConfig(), provider, cache
   // cached listing (no new downloads) can then still serve corrected files.
   function rememberTimings(context, candidates) {
     for (const candidate of candidates) {
+      const item = { provider: candidate.provider || "opensubtitles", ref: candidate.downloadRef ?? candidate.fileId };
+      if (candidate.reasons?.includes("timing-partial")) {
+        track(timingMemory.rememberConflict(context, item));
+        continue;
+      }
       const transform = timingTransform(candidate, config.syncMinConfidence);
       if (!transform) continue;
-      track(timingMemory.rememberAuto(context, { provider: candidate.provider || "opensubtitles", ref: candidate.downloadRef ?? candidate.fileId }, transform));
+      track(timingMemory.rememberAuto(context, item, transform));
     }
   }
 
@@ -971,14 +976,19 @@ export async function createAddonServer({ config = readConfig(), provider, cache
     // which Android TV and iPad players render with correct timing.
     if (srtOnly) eligible = eligible.map((candidate) => ({ ...candidate, actualFormat: "srt" }));
     const noChoice = { episode: "", style: "" };
-    const [ratings, choices] = await Promise.all([
+    const [ratings, choices, videoStates] = await Promise.all([
       within(timingMemory.ratings(context), 800, {}).catch(() => ({})),
-      within(loadChoices(media), 800, noChoice).catch(() => noChoice)
+      within(loadChoices(media), 800, noChoice).catch(() => noChoice),
+      within(timingMemory.videoStates(context), 800, {}).catch(() => ({}))
     ]);
     eligible = eligible.map((candidate) => {
       const id = itemId({ provider: candidate.provider || "opensubtitles", ref: candidate.downloadRef ?? candidate.fileId });
       const rating = ratings[id];
-      const timingCorrected = Boolean(timingTransform(candidate, config.syncMinConfidence));
+      // Checked in the background against this video's own release: either
+      // corrected (SYNC) or found to fit only part of it (listed last, ⚠️).
+      const state = videoStates[id] || {};
+      const timingCorrected = !state.conflict && (Boolean(timingTransform(candidate, config.syncMinConfidence)) || state.corrected);
+      if (state.conflict && !candidate.reasons?.includes("timing-conflict")) candidate = { ...candidate, reasons: [...(candidate.reasons || []), "timing-conflict"] };
       // 📌 the file picked for this episode before; then files by the team or
       // group the viewer picked last in this series.
       const chosen = choices.episode && choices.episode === id ? 2 : choices.style && choices.style === subtitleStyle(candidate) ? 1 : 0;
@@ -1084,6 +1094,7 @@ export async function createAddonServer({ config = readConfig(), provider, cache
           file: String(candidate.fileName || candidate.release || "").slice(0, 90),
           confidence: after?.confidence ?? candidate.confidence,
           reasons: (after?.reasons || candidate.reasons || []).filter((reason) => !reason.startsWith("q:")).join(","),
+          ...(after?.timingModel ? { timing: `${after.timingModel} off=${Number(after.timingOffset || 0).toFixed(2)} x${Number(after.timingScale || 1).toFixed(4)} score=${Number(after.timingScore || 0).toFixed(2)} err=${Number(after.timingError).toFixed(2)} in=${after.timingInliers}/${after.timingAnchors} ref=${after.timingReferenceKind}` } : {}),
           stage
         };
       }));
@@ -1291,7 +1302,8 @@ export async function createAddonServer({ config = readConfig(), provider, cache
         if (payload.extension !== proxyRoute[2].toLowerCase()) throw new Error("Subtitle extension mismatch");
         let lastError;
         const tokenItems = payload.items || (payload.fileIds || []).map((ref) => ({ provider: "opensubtitles", ref }));
-        if (request.method === "GET") rememberChoice(payload);
+        // "?probe=1" (checks and audits) is not the viewer picking a subtitle.
+        if (request.method === "GET" && url.searchParams.get("probe") !== "1") rememberChoice(payload);
         for (const item of tokenItems.slice(0, 8)) {
           try {
             const tokenContext = payload.context || { media: { season: item.season, episode: item.episode, type: item.episode != null ? "series" : "movie" }, extra: {} };
