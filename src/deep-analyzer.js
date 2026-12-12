@@ -377,7 +377,7 @@ export async function deepAnalyzeCandidates(candidates, context, provider, cache
   // With no download allowed (a cached list answering at once) a reference
   // can never be applied, and loading one cost the player up to 3 s.
   if (!references.length && options.loadReference !== false && options.maxDownloads !== 0) {
-    const referenceBudget = Math.min(4500, Math.max(500, (deadline - Date.now()) * 0.45));
+    const referenceBudget = Math.min(Number(options.referenceTimeoutMs) || 4500, Math.max(500, (deadline - Date.now()) * 0.45));
     references = await within(loadReferences(context, provider, cache, { signal: controller.signal, limit: options.referenceLimit || 3 }), referenceBudget).catch(() => []);
   }
   const reference = references[0] || null;

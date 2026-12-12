@@ -645,7 +645,7 @@ export async function createAddonServer({ config = readConfig(), provider, cache
 
   const lastRefreshAt = new Map();
   function scheduleRefresh(key, context) {
-    if (refreshes.has(key)) return refreshes.get(key);
+    if (refreshes.has(key) && !stale(key, "refresh")) return refreshes.get(key);
     // A provider that is down for hours must not trigger a refresh on every
     // single request for the same video.
     if (Date.now() - (lastRefreshAt.get(key) || 0) < 60000) return null;
@@ -656,22 +656,47 @@ export async function createAddonServer({ config = readConfig(), provider, cache
       scheduleValidation(key, entry, context);
     }).finally(() => refreshes.delete(key)));
     refreshes.set(key, work);
+    startedAt.set(`refresh:${key}`, Date.now());
     return work;
   }
 
   // Validates candidates that did not fit into the listing deadline. Verdicts
   // are stored, so the next request lists them as verified immediately.
   const timingChecks = new Map();
-  function scheduleValidation(key, entry, context) {
+  // Background work that has not finished after 10 minutes is treated as
+  // stuck: it no longer blocks the warm-up or a new check of the same list.
+  const startedAt = new Map();
+  const STUCK_MS = 10 * 60 * 1000;
+  function stale(key, kind) {
+    return Date.now() - (startedAt.get(`${kind}:${key}`) || Date.now()) > STUCK_MS;
+  }
+  function liveCount(map, kind) {
+    let count = 0;
+    for (const key of map.keys()) if (!stale(key, kind)) count += 1;
+    if (startedAt.size > 5000) startedAt.delete(startedAt.keys().next().value);
+    return count;
+  }
+  // `first`: ids of the files listed at the top, checked before the rest.
+  function scheduleValidation(key, entry, context, first = []) {
     if (!config.backgroundValidation || !entry?.candidates?.length || typeof actualProvider.download !== "function") return null;
-    if (validations.has(key)) return validations.get(key);
+    if (validations.has(key) && !stale(key, "validation")) return validations.get(key);
     const work = track(runInBackground(async () => {
+      const order = new Map(first.map((id, index) => [id, index]));
+      const position = (candidate) => order.get(itemId({ provider: candidate.provider || "opensubtitles", ref: candidate.downloadRef ?? candidate.fileId })) ?? Infinity;
       const ranked = rankCandidates(entry.candidates, context, config)
-        .filter((candidate) => isSeasonPack(candidate) ? seasonPackForEpisode(candidate, context.media) : candidate.confidence >= Math.max(45, config.minConfidence - 25));
+        .filter((candidate) => isSeasonPack(candidate) ? seasonPackForEpisode(candidate, context.media) : candidate.confidence >= Math.max(45, config.minConfidence - 25))
+        .map((candidate, index) => ({ candidate, index }))
+        .sort((a, b) => position(a.candidate) - position(b.candidate) || a.index - b.index)
+        .map(({ candidate }) => candidate);
       const hasVideo = Boolean(context.extra?.videoHash || context.extra?.filename);
       const analyzed = await deepAnalyzeCandidates(ranked, context, actualProvider, actualCache, {
         limit: Math.min(36, ranked.length),
-        timeoutMs: config.backgroundValidationTimeoutMs,
+        // Checking timing for a specific video downloads every file; on the
+        // free instance 25 s covered only two or three of them.
+        timeoutMs: hasVideo ? Math.max(config.backgroundValidationTimeoutMs, 150000) : config.backgroundValidationTimeoutMs,
+        // Finding and downloading the release's English references in the
+        // background may take longer than inside a listing.
+        referenceTimeoutMs: 20000,
         verdicts: verdictStore,
         preferences,
         loadReference: hasVideo,
@@ -684,6 +709,7 @@ export async function createAddonServer({ config = readConfig(), provider, cache
       if (hasVideo) rememberTimings(context, analyzed);
     }).finally(() => validations.delete(key)));
     validations.set(key, work);
+    startedAt.set(`validation:${key}`, Date.now());
     return work;
   }
 
@@ -1007,7 +1033,7 @@ export async function createAddonServer({ config = readConfig(), provider, cache
       if (Date.now() - last > 3600000) {
         timingChecks.set(key, Date.now());
         if (timingChecks.size > 3000) timingChecks.delete(timingChecks.keys().next().value);
-        scheduleValidation(key, entry, context);
+        scheduleValidation(key, entry, context, selected.map((candidate) => itemId({ provider: candidate.provider || "opensubtitles", ref: candidate.downloadRef ?? candidate.fileId })));
       }
     }
     const subtitles = selected.map((candidate, index) => {
@@ -1270,7 +1296,8 @@ export async function createAddonServer({ config = readConfig(), provider, cache
           providerConfigured: configuredProviders.length > 0 || Boolean(provider),
           providers: actualProvider.names || ["custom"],
           persistentCache: remote ? "upstash" : "disk",
-          ...(server.warmState ? { warmUp: server.warmState } : {})
+          ...(server.warmState ? { warmUp: server.warmState } : {}),
+          background: { listings: activeListings, refreshes: refreshes.size, validations: validations.size, stuck: refreshes.size + validations.size - liveCount(refreshes, "refresh") - liveCount(validations, "validation"), tasks: backgroundTasks.size }
         });
       }
       if (url.pathname === "/manifest.json") {
@@ -1546,7 +1573,7 @@ export async function createAddonServer({ config = readConfig(), provider, cache
       return out;
     }
     async function tick() {
-      if (Date.now() < sleepUntil || activeListings > 0 || refreshes.size > 0 || validations.size > 0) return;
+      if (Date.now() < sleepUntil || activeListings > 0 || liveCount(refreshes, "refresh") > 0 || liveCount(validations, "validation") > 0) return;
       const episodes = await queue();
       if (!episodes.length) {
         sleepUntil = Date.now() + idleMs;
