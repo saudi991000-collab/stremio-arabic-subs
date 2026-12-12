@@ -140,7 +140,7 @@ export function scoreCandidate(candidate, context, preferences = {}) {
   // are usually named by their romaji title ("Boku no Kokoro no Yabai Yatsu"
   // for "The Dangers in My Heart").
   const enoughTitles = Boolean(context.extra.filename) || titleReferences.length >= 2;
-  if (enoughTitles && !candidate.hashMatch && actual.title && (actual.season != null || actual.year || actual.absoluteEpisode != null) && titleTokens(candidateName).length) {
+  if (enoughTitles && !candidate.hashMatch && !candidate.entryMatched && actual.title && (actual.season != null || actual.year || actual.absoluteEpisode != null) && titleTokens(candidateName).length) {
     if (titleReferences.length && titleReferences.every((name) => titleCoverage(name, candidateName) < 0.6)) return null;
   }
 

@@ -465,3 +465,21 @@ test("SubDL Pro: a show not linked to its IMDb id is found by name", async () =>
     globalThis.fetch = realFetch;
   }
 });
+
+test("reads every SubDL result page, not only the first 30", async () => {
+  const pages = [];
+  await withMockFetch(async (url) => {
+    const parsed = new URL(String(url));
+    if (parsed.pathname.endsWith("/search")) return new Response(JSON.stringify({ status: true, results: [] }), { status: 200 });
+    const page = Number(parsed.searchParams.get("page") || 1);
+    pages.push(page);
+    return new Response(JSON.stringify({ status: true, totalPages: 3, currentPage: page, subtitles: [
+      { release_name: `Inception.2010.1080p.BluRay.P${page}`, url: `/subtitle/n${page}/f${page}.zip`, language: "AR", name: `p${page}` }
+    ] }), { status: 200 });
+  }, async () => {
+    const provider = new SubDLProvider({ apiKey: "test", baseUrl: "https://api.subdl.com/api/v1" });
+    const results = await provider.search({ media: { type: "movie", imdbId: "1375666", title: "Inception" }, extra: {} });
+    assert.equal(results.length, 3);
+  });
+  assert.deepEqual(pages.sort(), [1, 2, 3]);
+});

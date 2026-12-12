@@ -132,6 +132,7 @@ export function readConfig(env = process.env) {
       baseUrl: "https://sub.wyzie.io"
     },
     subkong: {
+      enabled: env.SUBKONG === "1",
       baseUrl: "https://www.subkong.com"
     },
     miraianime: {

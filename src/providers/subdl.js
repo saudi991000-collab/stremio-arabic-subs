@@ -131,7 +131,22 @@ export class SubDLProvider {
     // found by name in parallel and searched when the IMDb search did not
     // already return them.
     const byName = this.entriesByName(context, signal).catch(() => []);
-    const run = (params) => this.query(params, signal);
+    // SubDL returns at most 30 subtitles a page; a popular film has up to 3
+    // pages of Arabic files (Inception: 90). Later pages are fetched in
+    // parallel once the first one says how many there are.
+    const run = async (params) => {
+      const first = await this.query(params, signal);
+      const pages = Math.min(Number(first?.totalPages) || 1, 4);
+      if (pages < 2) return first;
+      const rest = await Promise.allSettled(Array.from({ length: pages - 1 }, (_, index) => {
+        const next = new URLSearchParams(params);
+        next.set("page", String(index + 2));
+        return this.query(next, signal);
+      }));
+      const subtitles = [...(first.subtitles || [])];
+      for (const item of rest) if (item.status === "fulfilled") subtitles.push(...(item.value?.subtitles || []));
+      return { ...first, subtitles };
+    };
     const settled = await Promise.allSettled(searches.map(run));
     const payloads = settled.filter((item) => item.status === "fulfilled").map((item) => item.value);
     const seen = new Set(payloads.flatMap((payload) => (payload.results || []).map((item) => String(item.sd_id))));
@@ -145,7 +160,7 @@ export class SubDLProvider {
         }
         return run(params);
       }));
-      payloads.push(...extra.filter((item) => item.status === "fulfilled").map((item) => item.value));
+      payloads.push(...extra.filter((item) => item.status === "fulfilled").map((item) => ({ ...item.value, entryMatched: true })));
     }
     if (!payloads.length) throw settled[0].reason;
     const candidates = [];
@@ -154,7 +169,9 @@ export class SubDLProvider {
         const files = subtitle.unpack_files?.length ? subtitle.unpack_files : [subtitle];
         for (const file of files) {
           const candidate = mapSubtitle(subtitle, file, Boolean(context.media.imdbId), context.media.type === "series");
-          if (candidate) candidates.push(candidate);
+          // From the show's own SubDL entry (matched by name): files named by
+          // another title of the show ("Ore dake Level Up na Ken") belong to it.
+          if (candidate) candidates.push(payload.entryMatched ? { ...candidate, entryMatched: true } : candidate);
         }
       }
     }

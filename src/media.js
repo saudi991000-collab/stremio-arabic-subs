@@ -107,6 +107,54 @@ export function titleSimilarity(left, right) {
   return shared / Math.max(1, Math.min(a.length, b.length));
 }
 
+// Inverted index over title tokens: a catalogue of thousands of names is
+// narrowed to the few that share a (possibly misspelt) word with the wanted
+// title before titleSimilarity runs. Scanning every name cost seconds of CPU
+// per listing on the free server. Names sharing no word score 0 anyway.
+const titleIndexes = new WeakMap();
+export function buildTitleIndex(items, nameOf) {
+  let index = titleIndexes.get(items);
+  if (index) return index;
+  const byLength = new Map();
+  const vocab = new Map();
+  items.forEach((item, position) => {
+    for (const token of new Set(titleTokens(nameOf(item)))) {
+      let list = vocab.get(token);
+      if (!list) {
+        list = [];
+        vocab.set(token, list);
+        if (!byLength.has(token.length)) byLength.set(token.length, []);
+        byLength.get(token.length).push(token);
+      }
+      list.push(position);
+    }
+  });
+  index = { vocab, byLength };
+  titleIndexes.set(items, index);
+  return index;
+}
+
+export function titleIndexHits(items, nameOf, title) {
+  const index = buildTitleIndex(items, nameOf);
+  const wantedTokens = new Set(titleTokens(title));
+  // A title made only of numbers or stop words ("24") cannot use the
+  // index; callers that also accept exact names still see every item.
+  if (!wantedTokens.size) return items;
+  const hits = new Set();
+  for (const wanted of wantedTokens) {
+    // Words shorter than 5 letters only match exactly (tokenLikelyMatches).
+    for (const position of index.vocab.get(wanted) || []) hits.add(position);
+    if (wanted.length + 2 < 5) continue;
+    for (let length = Math.max(5 - 2, wanted.length - 2); length <= wanted.length + 2; length += 1) {
+      if (Math.max(length, wanted.length) < 5) continue;
+      for (const token of index.byLength.get(length) || []) {
+        if (token !== wanted && tokenLikelyMatches(wanted, token)) for (const position of index.vocab.get(token)) hits.add(position);
+      }
+    }
+  }
+  return [...hits].sort((a, b) => a - b).map((position) => items[position]);
+}
+
 export function titlesLikelyMatch(left, right) {
   return titleSimilarity(left, right) >= 0.45;
 }

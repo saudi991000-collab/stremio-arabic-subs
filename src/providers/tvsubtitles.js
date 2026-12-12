@@ -1,5 +1,5 @@
 import { limiterFor, safeFetch } from "../http.js";
-import { titleSimilarity } from "../media.js";
+import { titleIndexHits, titleSimilarity } from "../media.js";
 
 // TVsubtitles.net: public TV-only index with an Arabic ("ar") track for many
 // shows. Its search form is broken (404), so the full show list is read once
@@ -85,7 +85,7 @@ export class TvSubtitlesProvider {
     const [title, shows] = await Promise.all([this.seriesTitle(context, signal), this.showList(signal)]);
     if (!title || !shows.length) return [];
     const wanted = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    const show = shows
+    const show = titleIndexHits(shows, (item) => item.name, title)
       .map((item) => ({ ...item, exact: item.name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === wanted, similarity: titleSimilarity(title, item.name) }))
       .filter((item) => item.exact || item.similarity >= 0.99)
       .sort((a, b) => Number(b.exact) - Number(a.exact) || a.name.length - b.name.length)[0];

@@ -498,7 +498,9 @@ export function buildProviders(config) {
     new TheSubtitleDbProvider(config.theSubtitleDb),
     new Subf2mProvider(),
     new MoraProvider(config.mora),
-    new SubKongProvider(config.subkong),
+    // SubKong's site has served a certificate for another domain since
+    // Dec 2026; SUBKONG=1 turns it back on if it returns.
+    ...(config.subkong?.enabled ? [new SubKongProvider(config.subkong)] : []),
     new MiraiAnimeProvider(config.miraianime),
     ...(config.anikoto?.enabled !== false ? [new AniKotoProvider(config.anikoto)] : []),
     ...(config.yify?.enabled !== false ? [new YifySubtitlesProvider()] : []),

@@ -31,7 +31,11 @@ export class MultiProvider {
 
   #recordFailure(providerId, error) {
     const message = String(error?.message || error || "");
-    const hardBlock = error?.status === 403 || error?.status === 500 || /HTTP (?:403|500)/.test(message);
+    // A site whose name no longer resolves or whose certificate is for
+    // another domain is gone, not slow: it is paused like a refusal.
+    const code = String(error?.cause?.code || error?.code || "");
+    const gone = /^(?:ENOTFOUND|ECONNREFUSED|ERR_TLS_CERT_ALTNAME_INVALID|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE)$/.test(code);
+    const hardBlock = gone || error?.status === 403 || error?.status === 500 || /\bHTTP (?:403|500)\b/.test(message);
     // Only a site that keeps refusing (403/500 in a row) is paused. Timeouts
     // are the free server being slow, not the site being down: pausing on
     // them dropped working sources and stored their lists as complete.
@@ -39,7 +43,7 @@ export class MultiProvider {
     const current = this.circuits.get(providerId) || { failures: 0, until: 0 };
     const failures = current.failures + 1;
     const until = failures >= this.circuitThreshold ? Date.now() + this.circuitCooldownMs : 0;
-    this.circuits.set(providerId, { failures, until, reason: message.slice(0, 80) });
+    this.circuits.set(providerId, { failures, until, reason: (code ? `${code} ` : "") + message.slice(0, 80) });
   }
 
   /**

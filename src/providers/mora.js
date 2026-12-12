@@ -1,4 +1,4 @@
-import { parseReleaseName, titleSimilarity, titleTokens } from "../media.js";
+import { buildTitleIndex, parseReleaseName, titleIndexHits, titleSimilarity, titleTokens } from "../media.js";
 import { limiterFor, safeFetch } from "../http.js";
 
 const IDENTIFIER = "mora25r";
@@ -51,6 +51,8 @@ export class MoraProvider {
             parsed: parseReleaseName(file.name),
             tokens: new Set(titleTokens(file.name))
           }));
+        // Built with the index (at start-up), not on the first listing.
+        buildTitleIndex(this.index, (file) => file.name);
         this.indexExpiresAt = Date.now() + 6 * 60 * 60 * 1000;
         return this.index;
       })().finally(() => {
@@ -73,7 +75,7 @@ export class MoraProvider {
     if (!wantedTitle) return [];
     const wantedYear = parseReleaseName(context.extra.filename || "").year || Number(context.media.year) || undefined;
     const wantedTokens = new Set(titleTokens(wantedTitle));
-    const files = await this.files(signal);
+    const files = titleIndexHits(await this.files(signal), (file) => file.name, wantedTitle);
     return files.map((file) => {
       const parsed = file.parsed || parseReleaseName(file.name);
       const candidateTokens = file.tokens || new Set(titleTokens(file.name));

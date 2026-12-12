@@ -199,7 +199,14 @@ async function cinemeta(imdbId, type, fetchImpl) {
     signal: AbortSignal.timeout(3000)
   });
   if (!response.ok) throw new Error(`Cinemeta metadata failed with HTTP ${response.status}`);
-  const value = (await response.json())?.meta || null;
+  const meta = (await response.json())?.meta || null;
+  // Only the name and the episode numbers are used. A long series' full
+  // entry (descriptions, thumbnails for 1,000+ episodes) is megabytes of
+  // JSON to store and parse again on every cold start.
+  const value = meta ? {
+    name: meta.name || "",
+    videos: (Array.isArray(meta.videos) ? meta.videos : []).map((video) => ({ season: video.season, episode: video.episode ?? video.number }))
+  } : null;
   metadataCache.set(key, { at: Date.now(), value });
   if (value && persistentMetaStore) persistentMetaStore.set(`cinemeta:${key}`, value).catch(() => null);
   return value;
